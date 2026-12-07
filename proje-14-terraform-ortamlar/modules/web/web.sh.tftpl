@@ -1,0 +1,31 @@
+#!/bin/bash
+# web.sh.tftpl — Web sunucusunun açılış scripti (user_data). Sunucu İLK açılışta root olarak çalıştırır.
+# .tftpl = Terraform şablonu: ${baslik} yerine Terraform değeri koyar.
+# DİKKAT: Bu dosyada bash değişkenlerini SÜSLÜ PARANTEZSİZ yazıyoruz ($TOKEN gibi);
+# yoksa Terraform onları kendi değişkeni sanar.
+set -e
+
+apt-get update -y
+apt-get install -y nginx
+
+# IMDSv2: Sunucunun kendi bilgilerini (AZ, ID) öğrenmek için önce kısa ömürlü bir jeton alınır.
+# Neden? Eski IMDSv1'de jeton yoktu; uygulamadaki bir açıkla saldırgan bu adresten
+# sunucunun IAM kimlik bilgilerini çalabiliyordu (Capital One sızıntısı böyle oldu).
+TOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+AZ=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/placement/availability-zone)
+ID=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
+
+cat > /var/www/html/index.html <<HTML
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8"><title>${baslik}</title>
+<style>body{font-family:sans-serif;max-width:40rem;margin:4rem auto;line-height:1.6}
+code{background:#eee;padding:.1rem .3rem}</style></head>
+<body>
+<h1>${baslik} — Terraform ile kuruldu</h1>
+<p>Bu sayfayı sunan sunucu: <code>$ID</code></p>
+<p>Availability Zone: <code>$AZ</code></p>
+<p>Sayfayı birkaç kez yenile: Load Balancer istekleri iki AZ'deki sunuculara dağıtıyor.</p>
+</body></html>
+HTML
+
+systemctl enable --now nginx

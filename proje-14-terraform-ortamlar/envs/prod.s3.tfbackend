@@ -1,0 +1,2 @@
+# prod ortamının state dosyası (bucket ve kilit ayarları providers.tf içinde)
+key = "proje-14/prod/terraform.tfstate"

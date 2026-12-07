@@ -36,14 +36,14 @@ resource "aws_vpc_security_group_egress_rule" "alb_cikis" {
 
 resource "aws_security_group" "web" {
   name        = "${var.proje}-web-sg"
-  description = "Web: sadece ALB'den HTTP"
+  description = "Web: sadece ALB uzerinden HTTP"
   vpc_id      = aws_vpc.ana.id
   tags        = { Name = "${var.proje}-web-sg" }
 }
 
 resource "aws_vpc_security_group_ingress_rule" "web_http_albden" {
   security_group_id = aws_security_group.web.id
-  description       = "Sadece ALB'den HTTP"
+  description       = "Sadece ALB uzerinden HTTP"
   # IP değil GRUP referansı: "ALB SG'sindeki her şeyden gelen". ALB'nin IP'leri değişse de kural bozulmaz.
   # 0.0.0.0/0 yazsaydık kullanıcılar ALB'yi atlayıp sunucuya doğrudan gidebilirdi.
   referenced_security_group_id = aws_security_group.alb.id
