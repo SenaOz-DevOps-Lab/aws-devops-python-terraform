@@ -32,7 +32,17 @@ def olustur(s3, args):
         log.info("Bucket oluşturuldu: %s (%s)", args.bucket, args.region)
     except ClientError as e:
         if e.response["Error"]["Code"] == "BucketAlreadyOwnedByYou":
-            log.info("Bucket zaten senin, bir şey yapmadım: %s", args.bucket)  # idempotent
+            # Ad zaten bizim. Ama hangi bölgede? Bucket adları DÜNYADA tek olduğu için aynı adı
+            # başka bölgede açamazsın; AWS bunu hata değil "zaten senin" diye bildirir.
+            # us-east-1 bucket'larında LocationConstraint None gelir.
+            konum = s3.get_bucket_location(Bucket=args.bucket)["LocationConstraint"] or "us-east-1"
+            if konum == args.region:
+                log.info("Bucket zaten senin, bir şey yapmadım: %s", args.bucket)  # idempotent
+            else:
+                log.warning("Bu ad zaten SENİN bucket'ın ama %s bölgesinde (istenen: %s). "
+                            "Bucket adları dünyada tek: aynı adla başka bölgede açılamaz.",
+                            konum, args.region)
+                return 1
         else:
             raise  # BucketAlreadyExists = bu ad dünyada başkasında
 
