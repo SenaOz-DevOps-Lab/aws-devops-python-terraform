@@ -1,0 +1,2 @@
+# dev ortamının state dosyası (bucket ve kilit ayarları providers.tf içinde)
+key = "proje-14/dev/terraform.tfstate"

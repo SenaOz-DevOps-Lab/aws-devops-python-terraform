@@ -1,0 +1,11 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+*.tfplan
+tfplan
+crash.log
+# Değişken dosyaları normalde Git'e girmez (şifre olabilir).
+# envs/ altındakilerde ŞİFRE YOK (DB şifresini AWS üretiyor), o yüzden onlara izin veriyoruz.
+*.tfvars
+!envs/*.tfvars

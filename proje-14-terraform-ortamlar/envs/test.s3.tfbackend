@@ -1,0 +1,2 @@
+# test ortamının state dosyası (bucket ve kilit ayarları providers.tf içinde)
+key = "proje-14/test/terraform.tfstate"

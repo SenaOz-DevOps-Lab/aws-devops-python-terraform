@@ -1,0 +1,118 @@
+# Proje 14 — Terraform CI/CD (dev ortamı)
+#
+#   PR açıldı / main'e push  →  fmt + validate + plan   (plan çıktısı işin "Summary" sayfasında)
+#   main'e push              →  apply  ("dev" environment onayı bekler)
+#   Elle (Run workflow)      →  plan | apply | destroy  (apply/destroy yine onay bekler)
+#
+# AWS'ye giriş OIDC ile: secret'ta anahtar YOK, sadece rolün ARN'i (gizli bilgi değil).
+
+name: terraform-proje-14
+
+on:
+  pull_request:
+    paths:
+      - "proje-14-terraform-ortamlar/**"
+      - ".github/workflows/terraform-proje-14.yml"
+  push:
+    branches: [main]
+    paths:
+      - "proje-14-terraform-ortamlar/**"
+      - ".github/workflows/terraform-proje-14.yml"
+  workflow_dispatch:
+    inputs:
+      islem:
+        description: "Ne yapılsın?"
+        type: choice
+        options: [plan, apply, destroy]
+        default: plan
+
+permissions:
+  id-token: write # OIDC jetonu üretebilmek için ŞART
+  contents: read
+
+# Aynı anda iki terraform işi çalışmasın (state kilidine ek güvenlik)
+concurrency:
+  group: terraform-dev
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+defaults:
+  run:
+    working-directory: proje-14-terraform-ortamlar
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2" # yereldekiyle aynı sürüm
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Biçim kontrolü
+        run: terraform fmt -check -recursive
+
+      - name: Init (dev state)
+        run: terraform init -backend-config=envs/dev.s3.tfbackend
+
+      - name: Validate
+        run: terraform validate
+
+      - name: Plan
+        run: terraform plan -var-file=envs/dev.tfvars -no-color -out=tfplan
+
+      - name: Planı özete yaz
+        run: |
+          {
+            echo "## Terraform plan (dev)"
+            echo '```'
+            terraform show -no-color tfplan | tail -n 80
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    needs: plan
+    if: >-
+      (github.event_name == 'push') ||
+      (github.event_name == 'workflow_dispatch' && inputs.islem == 'apply')
+    runs-on: ubuntu-latest
+    environment: dev # Settings > Environments > dev > Required reviewers: onay olmadan çalışmaz
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: terraform init -backend-config=envs/dev.s3.tfbackend
+      - run: terraform apply -auto-approve -var-file=envs/dev.tfvars
+      - name: Site adresi
+        run: echo "### Site: $(terraform output -raw site_adresi)" >> "$GITHUB_STEP_SUMMARY"
+
+  destroy:
+    if: github.event_name == 'workflow_dispatch' && inputs.islem == 'destroy'
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: terraform init -backend-config=envs/dev.s3.tfbackend
+      - run: terraform destroy -auto-approve -var-file=envs/dev.tfvars

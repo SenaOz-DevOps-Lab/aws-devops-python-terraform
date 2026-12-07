@@ -31,3 +31,13 @@ output "web_sunucular" {
   description = "AZ -> sunucu ID"
   value       = { for az, s in aws_instance.web : az => s.id }
 }
+
+output "db_adresi" {
+  description = "Veritabanı bağlantı adresi (sadece VPC içinden erişilir)"
+  value       = aws_db_instance.db.endpoint
+}
+
+output "db_sifre_secret_arn" {
+  description = "Şifrenin durduğu Secrets Manager kaydı (şifre state'e yazılmaz)"
+  value       = aws_db_instance.db.master_user_secret[0].secret_arn
+}
