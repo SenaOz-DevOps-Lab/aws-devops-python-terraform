@@ -1,80 +1,129 @@
 # Proje 13 — Terraform ile AWS Altyapısı
 
-Bu projede AWS üzerinde küçük ama gerçekçi bir web altyapısını Terraform ile kurdum: iki AZ'ye
-yayılmış bir VPC, load balancer arkasında iki web sunucusu ve dışarıya kapalı bir PostgreSQL
-veritabanı. Konsoldan tek bir kaynak oluşturmadım; her şey kodla kuruldu ve kodla silindi.
-State dosyasını da yerelden S3'e taşıyıp kilitli hale getirdim.
+İki Availability Zone'a yayılmış bir web altyapısı: VPC, load balancer arkasında iki web
+sunucusu ve dışarıdan erişilemeyen bir PostgreSQL veritabanı. Bütün kaynaklar Terraform ile
+oluşturulur ve silinir; state S3'te kilitli olarak tutulur.
 
 ```
-İnternet ─80─► ALB (2 AZ) ─80─► web[us-east-1a], web[us-east-1b]   public subnet, sadece ALB'den trafik alır
-                                        │ 5432 (sadece web SG'den)
+İnternet ─80─► ALB (2 AZ) ─80─► web[us-east-1a], web[us-east-1b]   public subnet, yalnızca ALB'den trafik
+                                        │ 5432 (yalnızca web SG'den)
                                         ▼
                                RDS PostgreSQL                       private subnet, internete yolu yok
 ```
 
 ## Dosyalar
 
-| Dosya | Ne yapıyor |
+| Dosya | İçerik |
 |---|---|
-| `providers.tf` | Terraform ve AWS provider sürümlerini sabitliyor; bütün kaynaklara ortak tag'leri (`default_tags`) ekliyor |
-| `variables.tf` | Proje adı, bölge, CIDR, AZ sayısı, sunucu tipi. CIDR ve AZ sayısı için `validation` var; hatalı değer plan aşamasında yakalanıyor |
-| `network.tf` | VPC, her AZ'de bir public ve bir private subnet (`for_each` + `cidrsubnet`), internet gateway, route table'lar. Maliyet yüzünden NAT Gateway yok |
-| `compute.tf` | Security group'lar (ALB → web zinciri, SSH kapalı), Ubuntu 24.04 AMI'si (`data "aws_ami"` ile her seferinde güncel olanı buluyor), her AZ'de bir EC2. IMDSv2 zorunlu |
-| `loadbalancer.tf` | Application Load Balancer, target group + health check, port 80 listener |
-| `database.tf` | PostgreSQL 17 (RDS), private subnet'lerde, disk şifreli. Ana şifreyi AWS üretip Secrets Manager'da tutuyor; kodda ya da state'te şifre yok |
-| `backend.tf` | State'i S3'te tutuyor, `use_lockfile` ile kilitliyor |
-| `bootstrap/` | State bucket'ını kuran ayrı küçük proje: versioning, şifreleme, public erişim kapalı, `prevent_destroy` |
-| `sablonlar/web.sh.tftpl` | Sunucu açılış scripti: nginx kuruyor ve sayfaya isteği hangi sunucunun, hangi AZ'nin karşıladığını yazıyor |
+| `providers.tf` | Terraform ve provider sürüm kısıtları, ortak tag'ler |
+| `variables.tf` | Proje adı, bölge, CIDR, AZ sayısı, sunucu tipi ve doğrulama kuralları |
+| `network.tf` | VPC, public ve private subnet'ler, internet gateway, route table'lar |
+| `compute.tf` | Security group'lar, AMI seçimi, web sunucuları |
+| `loadbalancer.tf` | Application Load Balancer, target group, health check, listener |
+| `database.tf` | RDS PostgreSQL, subnet group, veritabanı security group'u |
+| `outputs.tf` | Site adresi, sunucu ID'leri, veritabanı adresi gibi çıktılar |
+| `backend.tf` | S3 remote state ve kilit ayarı |
+| `bootstrap/` | State bucket'ını oluşturan ayrı yapılandırma |
+| `sablonlar/web.sh.tftpl` | Sunucu açılış scripti (nginx ve isteği karşılayan sunucu bilgisi) |
 
-## Neler yaptım, ne gördüm
+## Tasarım kararları
 
-**Ağ — kur, sil, tekrar kur.** Önce `-target` ile sadece ağı kurdum (12 kaynak). Sonra VPC'yi
-hedefleyerek sildim ve tekrar kurdum. Bütün ağ yarım dakikada gidip geri geldi. Altyapı kodda
-olduğu için silmek artık riskli bir iş değil.
+### Sürüm kısıtları
+`required_version` ve provider için `~> 6.0` tanımlı, kullanılan sürümler `.terraform.lock.hcl`
+ile sabitlenmiş. Bu olmadan farklı bir makinede ya da CI'da daha yeni bir provider inebilir ve
+aynı kod farklı bir plan üretebilir.
 
-**Drift.** VPC'nin `Name` tag'ini CLI'dan elle değiştirdim. `terraform plan` farkı hemen yakaladı
-(`"elle-degistirdim" -> "sena-lab-vpc"`) ve apply ile eski haline döndürdü. Birisi konsoldan
-bir şeyi değiştirirse bu şekilde ortaya çıkıyor.
+### `default_tags`
+Proje ve yönetim bilgisi her kaynağa provider seviyesinde eklenir. Tek tek eklemek unutulmaya
+açıktır; tag'siz kaynaklar maliyet raporlarında sahipsiz görünür ve temizlikte gözden kaçar.
 
-**Web + ALB + RDS.** İlk apply'da bir hata aldım: security group açıklamasında kesme işareti
-(`ALB'den`) vardı ve AWS bu alanda `'` karakterine izin vermiyor. RDS bu arada oluşmuştu,
-web tarafı oluşmamıştı. Açıklamayı düzeltip apply'ı tekrar çalıştırdım; Terraform sadece eksik
-kalan kaynakları ekledi. Yarıda kalan bir kurulumun kaldığı yerden devam ettiğini burada gördüm.
+### `variables` ve `validation`
+CIDR ve AZ sayısı doğrulanır. ALB ve RDS en az iki AZ istediği için `az_sayisi = 1` plan
+aşamasında reddedilir. Doğrulama olmasaydı hata ancak apply sırasında, kaynakların bir kısmı
+oluşturulmuşken AWS'den dönerdi.
 
-Site açıldıktan sonra sayfayı yeniledikçe AZ `us-east-1a` ile `us-east-1b` arasında değişiyordu.
-Sonra 1a'daki sunucuyu durdurdum: site kesilmedi, health check o sunucuyu devreden çıkardı ve
-bütün istekler 1b'ye gitti. Bu sırada `terraform plan` "No changes" dedi. İlk bakışta şaşırtıcı
-ama mantıklı: Terraform kaynağın var olup olmadığını yönetiyor, çalışıp çalışmadığını değil.
-Durmuş sunucu hâlâ "var". Bunu izlemek monitoring ya da otomasyonun işi (Proje 12).
+### `for_each` ve `cidrsubnet`
+Subnet'ler AZ listesi üzerinden `for_each` ile oluşturulur, adresleri `cidrsubnet` ile hesaplanır.
+Kaynaklar AZ adıyla anahtarlandığı için listeye AZ eklemek ya da çıkarmak yalnızca ilgili
+subnet'i etkiler. `count` kullanılsaydı kaynaklar sıra numarasıyla tutulurdu; ortadan bir
+eleman çıkınca sonrakilerin hepsi kayar ve Terraform onları silip yeniden oluşturmak isterdi.
 
-Veritabanının gerçekten kapalı olduğunu da kontrol ettim: `PubliclyAccessible = False`, adres
-private bir IP'ye (`10.0.11.x`) çözülüyor ve kendi bilgisayarımdan 5432 portuna bağlantı
-kurulamıyor.
+### Data source ile AZ ve AMI
+AZ listesi ve Ubuntu 24.04 AMI'si sabit yazılmak yerine AWS'den sorgulanır. AMI ID'leri bölgeye
+göre değişir ve eskir; sabit bir ID başka bölgede çalışmaz, aynı bölgede de zamanla güvenlik
+güncellemesi almamış bir imaj kullanılmasına yol açar.
 
-**Remote state ve kilit.** `bootstrap/` ile state bucket'ını kurdum. `terraform plan -destroy`
-denediğimde `prevent_destroy` silmeyi engelledi. Sonra `backend.tf`'i ekleyip
-`terraform init -migrate-state` ile yerel state'i S3'e taşıdım; plan yine "No changes" verdi.
+### NAT Gateway yok
+Private subnet'teki tek kaynak RDS ve onun internete çıkması gerekmiyor. NAT Gateway kullanılsaydı
+saatlik ücretiyle bu altyapının en pahalı kalemi olurdu.
 
-Kilidi denemek için bir terminalde apply'ı onay ekranında bekletip diğerinde plan çalıştırdım.
-İkinci komut `Error acquiring the state lock` ile durdu ve kilidi hangi işlemin tuttuğunu
-gösterdi. Bu sırada S3'te `terraform.tfstate.tflock` dosyası oluştu. Eskiden bunun için ayrı bir
-DynamoDB tablosu gerekiyordu; Terraform 1.10'dan beri S3 tek başına yetiyor.
+### Security group zinciri
+İnternetten yalnızca ALB'ye 80 portu açık. Web sunucuları yalnızca ALB'nin security group'undan,
+veritabanı yalnızca web sunucularının security group'undan trafik kabul eder. Kurallar IP adresi
+yerine security group'a referans verdiği için sunucular değişse de geçerliliğini korur. SSH açık
+değil. Sunucular doğrudan internete açık olsaydı load balancer atlanarak erişilebilir, saldırı
+yüzeyi de sunucu sayısı kadar büyürdü.
 
-**Workspace.** `deneme` adında yeni bir workspace açtım. Plan bütün altyapıyı (29 kaynak)
-sıfırdan kurmak istedi, çünkü yeni workspace boş bir state ile başlıyor. S3'te ayrı bir dosya
-olarak (`env:/deneme/...`) duruyordu. Apply etmedim: kaynak adları aynı olduğu için çakışırdı.
-Ortamları düzgün ayırmayı Proje 14'te farklı bir yöntemle yaptım.
+### Security group kuralları ayrı kaynak
+Kurallar `aws_vpc_security_group_ingress_rule` / `egress_rule` ile ayrı kaynaklar olarak tanımlı.
+Satır içi `ingress {}` blokları ile ayrı kural kaynaklarının karışık kullanımı Terraform'da
+kuralların birbirini ezmesine ve her plan'da sahte farklar görünmesine yol açar.
 
-**Temizlik.** `terraform destroy` ile 29 kaynağın hepsi silindi. State bucket'ı duruyor
-(maliyeti ayda bir sentin altında, Proje 14 de onu kullanıyor).
+### IMDSv2 zorunlu
+Sunucuların metadata servisine yalnızca token ile erişilebilir (`http_tokens = "required"`).
+IMDSv1 açık kalsaydı uygulamadaki bir SSRF açığı ile sunucunun IAM kimlik bilgileri okunabilirdi.
 
-## Karşılaştığım küçük tuzaklar
+### `templatefile` ve `user_data_replace_on_change`
+Açılış scripti ayrı bir şablon dosyasında. Script değişirse sunucu yeniden oluşturulur. Bu ayar
+olmasaydı user data yalnızca ilk açılışta çalıştığı için değişiklik mevcut sunuculara hiç
+yansımaz ve kodla gerçek durum ayrışırdı.
 
-- PowerShell'de `-target=aws_vpc.ana` tırnaksız yazılınca PowerShell noktadan bölüyor ve
-  Terraform `Invalid target "aws_vpc"` diyor. Çözüm: `"-target=aws_vpc.ana"`.
-- Security group açıklamalarında Türkçe karakter ve `'` kullanılamıyor.
-- Değişiklik yoksa `terraform apply` onay sormuyor ve kilidi hemen bırakıyor. Kilit testi için
-  bekleyen bir değişiklik olması gerekiyor.
+### Load balancer ve health check
+ALB istekleri iki AZ'deki sunuculara dağıtır, health check sağlıksız sunucuyu devreden çıkarır.
+Test edildi: bir sunucu durdurulduğunda site kesilmeden tüm istekler diğer AZ'ye yönlendi.
+Tek sunucu ve doğrudan IP ile o sunucu durduğu anda site de dururdu. `deregistration_delay`
+30 saniyeye indirildi; varsayılan 300 saniye, her güncellemede gereksiz bekleme demekti.
+
+### RDS
+Veritabanı private subnet'te, `publicly_accessible = false`, disk şifreli. Ana kullanıcı şifresini
+AWS üretir ve Secrets Manager'da saklar (`manage_master_user_password`); şifre ne kodda ne de
+state dosyasında bulunur. Test edildi: adres private IP'ye çözülüyor ve dışarıdan 5432 portuna
+bağlantı kurulamıyor. Şifre değişken olarak verilseydi state dosyasına düz metin olarak
+yazılırdı. `skip_final_snapshot` ve `backup_retention_period = 0` laboratuvar ortamı için
+seçildi; üretimde ikisi de tersine çevrilir.
+
+### Remote state (S3) ve kilit
+State yerel dosya yerine S3'te. Yerel state yalnızca bir makinede bulunur, kaybolursa Terraform
+mevcut kaynakları tanıyamaz ve aynı kaynakları ikinci kez oluşturmaya çalışır; ekipte de
+herkes farklı bir state ile çalışmış olur. `use_lockfile = true` ile aynı anda tek işlem
+yapılabilir. Test edildi: bir apply onay beklerken ikinci bir plan `Error acquiring the state
+lock` ile durdu. Kilit olmasaydı iki eşzamanlı apply state'i bozabilirdi. Terraform 1.10'dan
+önce bu kilit için ayrı bir DynamoDB tablosu gerekiyordu.
+
+### State bucket'ı için ayrı `bootstrap`
+State'i tutacak bucket, state'i o bucket'ta olan yapılandırmayla oluşturulamaz. Bu yüzden ayrı ve
+küçük bir yapılandırma. Bucket'ta versioning (bozulan state'in önceki sürümüne dönebilmek için),
+şifreleme, public erişim engeli ve `prevent_destroy` var. `prevent_destroy` test edildi: silme
+planı hata ile reddedildi. Bu bucket yanlışlıkla silinseydi bütün projelerin state'i giderdi.
+
+### Workspace değil, ayrı state
+Workspace denendi: yeni workspace boş state ile başlar ve S3'te ayrı bir dosyada (`env:/...`)
+tutulur. Ancak kaynak adları ortam içermediği için ikinci bir workspace'te apply çakışırdı;
+ayrıca hangi workspace'te olunduğu komutta görünmez. Ortam ayrımı Proje 14'te ayrı state ve
+değişken dosyalarıyla yapıldı.
+
+## Test sırasında görülenler
+
+- **Drift:** VPC'nin tag'i CLI'dan elle değiştirildi; `terraform plan` farkı yakaladı ve apply
+  eski haline döndürdü.
+- **Kaynağın varlığı ile durumu farklı şeyler:** Durdurulan sunucu için plan "No changes" verdi.
+  Terraform kaynağın var olup olmadığını yönetir, çalışıp çalışmadığını izlemez; bu izleme ve
+  otomasyonun işidir (Proje 12).
+- **Yarıda kalan apply:** Security group açıklamasındaki `'` karakterini AWS reddetti; RDS
+  oluşmuş, web tarafı oluşmamıştı. Açıklama düzeltildikten sonra apply yalnızca eksik kaynakları
+  ekledi.
+- **PowerShell:** `-target=aws_vpc.ana` tırnaksız yazıldığında PowerShell noktadan bölüyor;
+  `"-target=aws_vpc.ana"` şeklinde yazılmalı.
 
 ## Çalıştırma
 
@@ -87,5 +136,7 @@ terraform output site_adresi
 terraform destroy
 ```
 
-Hepsi açıkken maliyet saatte yaklaşık 0,08 $ (ALB + 2 EC2 + RDS + public IP'ler), o yüzden her
-çalışmayı `terraform destroy` ile kapattım.
+## Maliyet
+
+Bütün kaynaklar açıkken saatte yaklaşık 0,08 $ (ALB, iki EC2, RDS, public IPv4 adresleri).
+Her çalışma `terraform destroy` ile kapatıldı. State bucket'ının maliyeti ayda bir sentin altında.

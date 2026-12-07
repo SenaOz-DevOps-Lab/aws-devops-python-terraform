@@ -1,149 +1,144 @@
-# AWS Otomasyon Araçları (Python + boto3)
+# Proje 12 — Python ve boto3 ile AWS Otomasyonu
 
-Çalışan AWS kaynakları üzerinde günlük işleri yapan küçük komut satırı araçları:
-sunucuları tag'e göre durdurma/başlatma, S3 işlemleri, disk yedekleri ve
-**CPU yükselince otomatik yedek + e-posta bildirimi**.
+Çalışan AWS kaynakları üzerinde tekrar eden işleri yapan küçük komut satırı araçları:
+sunucuları tag'e göre durdurup başlatmak, S3 işlemleri, EBS yedeklerini almak ve temizlemek,
+CPU kullanımı eşiği aştığında otomatik yedek alıp e-posta ile haber vermek.
+
+```
+            ┌────────────────────── yerel makine ──────────────────────┐
+            │ ec2_control.py   s3_tools.py   snapshots.py              │
+            │ cpu_watcher.py ── periyodik ──┐                           │
+            └───────────────────────────────┼───────────────────────────┘
+                                            │ boto3 (HTTPS, AWS API)
+     ┌──────────────┬───────────────────────┼────────────────┬──────────────┐
+     ▼              ▼                       ▼                ▼              ▼
+  EC2 (tag'li)   CloudWatch             EBS snapshot        S3            SNS ──► e-posta
+  start / stop   CPU metriği            al / temizle        dosyalar      bildirim
+```
 
 ## Dosyalar
 
-| Dosya | Ne yapar |
+| Dosya | Görevi |
 |---|---|
-| `ortak.py` | Ortak parçalar: bölge/profil argümanları, oturum, loglama, okunur AWS hataları |
-| `kimim.py` | Hangi kimlikle, hangi bölgeye bağlıyım? Sunucuları listeler. |
-| `ec2_control.py` | `Env` tag'ine göre `list` / `stop` / `start` (+ `--dry-run`, waiter) |
-| `s3_tools.py` | `olustur` / `yukle` / `indir` / `listele` |
-| `snapshots.py` | `al` / `listele` / `temizle` (varsayılan sadece gösterir, `--sil` ile siler) |
-| `cpu_watcher.py` | CPU eşik aşınca → disk yedeği → SNS e-postası; aynı disk için saatte en fazla 1 yedek |
-| `iam/otomasyon-policy.json` | Scriptler için **en az yetki** politikası |
-| `test-sunucu-userdata.sh` | Test sunucusunda CPU'yu kendiliğinden %100'e çıkaran açılış scripti |
+| `ortak.py` | Bütün scriptlerin paylaştığı parçalar: argümanlar, AWS oturumu, loglama, hata yakalama |
+| `kimim.py` | Hangi kimlikle ve hangi bölgeye bağlanıldığını gösterir |
+| `ec2_control.py` | `Env` tag'ine göre sunucuları listeler, durdurur, başlatır |
+| `s3_tools.py` | Bucket oluşturma, dosya yükleme, indirme, listeleme |
+| `snapshots.py` | EBS yedeği alma, listeleme ve eski yedekleri temizleme |
+| `cpu_watcher.py` | CPU eşiği aşılınca yedek alır ve SNS ile bildirim gönderir |
+| `iam/otomasyon-policy.json` | Scriptlere özel, tag koşullu en az yetki politikası |
+| `test-sunucu-userdata.sh` | Test sunucusunda CPU'yu yapay olarak yükselten açılış scripti |
 
-## Mimari
+## Tasarım kararları
 
-```
-            ┌──────────────── senin bilgisayarın ────────────────┐
-            │ ec2_control.py   s3_tools.py   snapshots.py        │
-            │ cpu_watcher.py ── her 5 dk ──┐                      │
-            └──────────────────────────────┼──────────────────────┘
-                                           │ boto3 (HTTPS, AWS API)
-     ┌──────────────┬──────────────────────┼───────────────┬──────────────┐
-     ▼              ▼                      ▼               ▼              ▼
-  EC2 (tag'li)   CloudWatch            EBS snapshot       S3            SNS ──► e-posta
-  start/stop     CPU metriği okunur    yedek alınır/silinir  dosyalar   uyarı
-```
+### Kimlik bilgisi kodda değil
+boto3 kimliği kendisi bulur: `aws login` oturumu, `--profile` ile seçilen profil ya da
+sunucudaki IAM rolü. Kodun hiçbir yerinde erişim anahtarı yok.
+Anahtar koda yazılsaydı repo ile birlikte GitHub'a giderdi. Açık bir repoda bu tür anahtarlar
+dakikalar içinde otomatik botlarca bulunup kötüye kullanılır.
 
-## Kurulum
+### Ortak modül (`ortak.py`)
+Argüman okuma, oturum açma, loglama ve hata yönetimi tek yerde. Her script sadece kendi işini
+yapıyor. Bu parçalar her dosyaya kopyalansaydı bir değişiklik altı dosyada ayrı ayrı yapılmak
+zorunda kalırdı ve er geç birinde unutulurdu.
+
+### Tag ile hedefleme
+Scriptler kaynakları adıyla değil tag'iyle seçer (`Env=dev`, `Role=yolo`). Böylece aynı script
+yeni eklenen sunucuları da kendiliğinden kapsar ve tag'i olmayan bir kaynağa dokunmaz.
+Tag'siz çalışan bir "hepsini durdur" komutu, hesaptaki üretim sunucularını da durdurabilirdi.
+
+### `DryRun`
+Durdurma ve başlatma işlemleri önce `DryRun=True` ile denenir. AWS işlemi yapmadan sadece yetki
+olup olmadığını söyler. `--dry-run` parametresi ile işlem tamamen bu modda çalıştırılabilir.
+Bu adım olmasaydı yetki hatası ancak işlemin ortasında, bazı sunucular durmuşken bazıları
+durmamışken ortaya çıkabilirdi.
+
+### Waiter
+`stop` ve `start` komutları API çağrısından hemen sonra dönmez; sunucunun gerçekten `stopped`
+ya da `running` durumuna geçmesini bekler. Waiter kullanılmasaydı script "tamam" dediğinde
+sunucu hâlâ `stopping` durumunda olabilirdi ve ardından gelen bir işlem (örneğin yedek alma)
+yanlış duruma göre çalışırdı.
+
+### Idempotency
+Script iki kez çalıştırıldığında zarar vermez: zaten durmuş sunucu atlanır, son bir saatte
+alınmış yedek tekrar alınmaz. Zamanlanmış ya da tekrar denenen işlerde bu şart; aksi halde her
+tekrar yeni bir yedek ve yeni bir maliyet demekti.
+
+### Paginator
+AWS listeleri sayfa sayfa döner. Paginator bütün sayfaları dolaşır. Kullanılmasaydı ilk sayfadan
+sonrası sessizce atlanırdı; birkaç sunucuyla fark edilmez, yüzlerce kaynakta eksik iş yapılırdı.
+
+### Geri alınamaz işlemler kapalı
+`terminate` hiç eklenmedi. `snapshots.py temizle` varsayılan olarak sadece silinecekleri listeler,
+gerçekten silmek için `--sil` gerekir. Silmeye yalnızca script'in kendi aldığı
+(`Olusturan=otomasyon` tag'li) yedekler dahildir. Yanlış bir parametre böylece veri kaybına
+değil, bir listeye dönüşür.
+
+### Okunur hata mesajları
+`ClientError` ve `BotoCoreError` yakalanıp tek satırlık açıklamaya çevrilir, script sıfırdan
+farklı bir çıkış koduyla biter. Yakalanmasaydı kullanıcı uzun bir Python traceback'i görürdü;
+çıkış kodu olmadan da script'i çağıran bir otomasyon hatayı fark edemezdi.
+
+### S3'te bölge kontrolü
+`s3_tools.py olustur`, bucket zaten varsa hangi bölgede olduğunu kontrol eder ve istenen bölgeyle
+uyuşmuyorsa uyarır. Bu kontrol test sırasında eklendi: AWS aynı isimli kendi bucket'ın için hata
+yerine "zaten senin" cevabı dönüyor. Kontrol olmasaydı dosyalar farklı bölgedeki bucket'a
+gidebilir, bu da hem gecikme hem bölgeler arası veri transferi ücreti demekti.
+
+### CPU izleyicide 5 dakikalık periyot
+CloudWatch'un ücretsiz temel izlemesi EC2 metriklerini 5 dakikada bir üretir. Daha kısa periyotla
+sorgu atmak yeni veri getirmez, sadece boş cevap döndürür. Bu yüzden izleyici son 5 dakikanın
+ortalamasına bakar.
+
+### "Saatte en fazla bir yedek" kuralı
+CPU uzun süre yüksek kaldığında izleyici her turda eşiği aşıldı görür. Bu kural olmasaydı her
+birkaç dakikada bir yeni yedek alınır ve yeni bir e-posta gönderilirdi.
+
+### SNS ile bildirim
+Script e-postayı doğrudan göndermiyor, bir SNS konusuna yayınlıyor. Abonelikler (e-posta, SMS,
+Lambda) script'e dokunmadan eklenip çıkarılabiliyor. SMTP ile doğrudan gönderim olsaydı
+sunucu ve şifre bilgisi koda girerdi ve her yeni alıcı bir kod değişikliği olurdu.
+
+### En az yetki (IAM)
+Scriptler yönetici kullanıcıyla değil, sadece gereken izinlere sahip ayrı bir kimlikle
+çalışabilir. Politika tag koşulludur: sunucular yalnızca `Env=dev` ise durdurulabilir, yedekler
+yalnızca `Olusturan=otomasyon` ise silinebilir, bucket'lar yalnızca `sena-otomasyon-*` adıyla
+kullanılabilir. Test edildi: `Env=prod` tag'li sunucuda `UnauthorizedOperation`, başka bir
+bucket adında `AccessDenied` alındı. Yönetici kimliğiyle çalışan hatalı bir script hesaptaki
+her şeye zarar verebilirdi.
+
+## Çalıştırma
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\Activate.ps1          # satır başında (.venv) görmelisin
+.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-aws login                           # kimlik: koda anahtar YAZILMAZ
+aws login
+
 python kimim.py
-```
-
-Ortak argümanlar her scriptte vardır: `--region` (varsayılan `us-east-1`), `--profile`, `-v`.
-
-## Uygulama planı
-
-> `ARN`, `HESAP`, `i-...`, `snap-...`, e-posta gibi yerleri kendi değerlerinle değiştir.
-
-**0-10 dk — Kurulum:** yukarıdaki komutlar. `kimim.py` kimliğini ve `0 sunucu` göstermeli.
-
-**10-15 dk — Test sunucusu + bildirim konusu**
-```powershell
-aws ec2 run-instances --region us-east-1 `
-  --image-id resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id `
-  --instance-type t3.micro `
-  --user-data file://test-sunucu-userdata.sh `
-  --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=test-1},{Key=Env,Value=dev},{Key=Role,Value=yolo}]" `
-  --query "Instances[0].InstanceId" --output text
-
-aws sns create-topic --name otomasyon-uyarilar --query TopicArn --output text
-aws sns subscribe --topic-arn ARN --protocol email --notification-endpoint EPOSTAN
-```
-Gelen maildeki **Confirm subscription** linkine tıkla (spam klasörüne de bak). Onaylanmazsa mail gelmez.
-
-**ec2_control.py**
-```powershell
 python ec2_control.py --action list --env dev
 python ec2_control.py --action stop --env dev --dry-run
-python ec2_control.py --action stop --env dev
-python ec2_control.py --action stop --env dev          # 2. kez: "zaten durmuş" (idempotent)
-python ec2_control.py --action start --env dev         # yük testi sayacı burada sıfırlanır
-python ec2_control.py --action list --env prod         # bilerek boz: boş, hata yok — neden?
-```
-
-**s3_tools.py + snapshots.py**
-```powershell
-python s3_tools.py olustur sena-otomasyon-20261207
-python s3_tools.py yukle   sena-otomasyon-20261207 README.md --anahtar raporlar/README.md
-python s3_tools.py listele sena-otomasyon-20261207
-python s3_tools.py olustur sena-otomasyon-20261207 --region eu-central-1   # bilerek boz
-
 python snapshots.py al --env dev
-python snapshots.py listele
-python snapshots.py temizle --gun 0                    # sadece listeler, SİLMEZ
-```
+python snapshots.py temizle --gun 7            # sadece listeler
+python snapshots.py temizle --gun 7 --sil      # siler
+python s3_tools.py yukle <bucket> <dosya>
 
-**cpu_watcher.py** (sunucu `start`'tan ~12 dk sonra yük başlar)
-```powershell
-$env:SNS_TOPIC_ARN = "ARN"
+$env:SNS_TOPIC_ARN = "<topic-arn>"
 python cpu_watcher.py --tag Role=yolo --aralik 60
 ```
-Beklenen sıra: `CPU %0.5 — normal` → (yük başlayınca, 5-10 dk gecikmeyle) `CPU %99 > eşik` →
-`Yedek alındı` → mail → sonraki turlarda `son 1 saatte zaten yedek var, atlanıyor`. Ctrl+C ile çık.
 
-**TEMİZLİK (atlama!)**
-```powershell
-python snapshots.py temizle --gun 0 --sil
-aws ec2 terminate-instances --instance-ids i-... --region us-east-1
-aws s3 rb s3://sena-otomasyon-20261207 --force
-```
-SNS konusu ücretsizdir, Proje 13-14 için kalabilir.
+Bütün scriptler `--region` (varsayılan `us-east-1`), `--profile` ve `-v` (ayrıntılı log) kabul eder.
 
-## En az yetki — `AccessDenied` görmek
+## Maliyet
 
-`sena-admin` her şeye yetkili; script hata yaparsa her şeyi bozabilir. Scriptler için sadece
-gereken izinlere sahip ayrı bir kullanıcı:
+Bir saatlik test toplamda yaklaşık 0,05 $: `t3.micro` sunucu, public IPv4 adresi, yük testi
+sırasındaki t3 kredi aşımı ve kısa ömürlü bir EBS yedeği. SNS e-postasının ilk 1000 bildirimi
+ücretsiz. Test kaynakları iş bitince silindi.
 
-```powershell
-aws iam create-user --user-name otomasyon-script
-aws iam put-user-policy --user-name otomasyon-script --policy-name otomasyon `
-  --policy-document file://iam/otomasyon-policy.json
-aws iam create-access-key --user-name otomasyon-script     # çıktıyı kimseyle paylaşma
-aws configure --profile otomasyon                          # anahtarları buraya gir, bölge us-east-1
-python kimim.py --profile otomasyon
-```
-Politika neye izin veriyor: sunucuları **sadece `Env=dev` ise** durdur/başlat, **sadece
-`Olusturan=otomasyon` tag'li** yedekleri sil, **sadece `sena-otomasyon-*`** bucket'ları kullan.
-Deneyler: `Env=prod` tag'li bir sunucuyu durdurmayı dene → `UnauthorizedOperation`;
-`s3_tools.py olustur baska-bucket-123 --profile otomasyon` → `AccessDenied`.
-İş bitince anahtarı sil: `aws iam delete-access-key --user-name otomasyon-script --access-key-id AKIA...`
+## Sınırlar
 
-## Güvenlik önlemleri (neden böyle yazıldı)
-
-- **Kodda anahtar yok:** boto3 kimliği `aws login` / profil / IAM rolünden bulur.
-- **Tag ile hedefleme:** script sadece `Env=dev` ya da `Role=yolo` etiketli kaynaklara dokunur.
-- **Geri alınamaz işlem yok:** `terminate` bilerek eklenmedi; yedek silme varsayılan olarak kapalı (`--sil`).
-- **`DryRun=True`** ile işlemden önce yetki denenir.
-- **Idempotent:** iki kez çalışmak zarar vermez (zaten duran sunucu, zaten alınmış yedek atlanır).
-- **Paginator:** listeler 1000 kayıttan uzun olsa bile eksiksiz işlenir.
-- **En az yetki:** `iam/otomasyon-policy.json` tag koşullarıyla sınırlandırılmış.
-
-## Maliyet notu
-
-Test sunucusu `t3.micro` ≈ 0,01 $/saat + açık IPv4 ≈ 0,005 $/saat; yük testi sırasında
-t3 "unlimited" kredi aşımı birkaç sent. 8 GB yedek ≈ 0,40 $/ay (testten sonra silinir).
-1 saatlik çalışmanın toplamı ≈ **0,05 $**. SNS e-posta ilk 1000 bildirim ücretsiz.
-
-## Sınırlar / gerçek hayatta
-
-- `cpu_watcher.py` bilgisayar açıkken çalışır. Üretimde **Lambda + EventBridge** (5 dk'da bir) ve
-  anahtar yerine **IAM rolü** kullanılır.
-- Sadece eşik + mail isteniyorsa **CloudWatch Alarm + SNS** kodsuz ve 7/24 çözer;
-  Python, yedek alma ve "saatte 1" kuralı gibi ek mantık gerektiğinde seçilir.
-- RAM metriği varsayılan gelmez (CloudWatch Agent gerekir).
-
-**CV:** Boto3 ile EC2 yaşam döngüsü yönetimi, otomatik snapshot alma/temizleme ve CloudWatch
-metriklerine dayalı uyarı sistemi geliştirdim; SNS ile bildirim entegre ettim; scriptleri tag
-koşullu en az yetki IAM politikasıyla sınırladım.
+- `cpu_watcher.py` yerel makine açıkken çalışır. Sürekli çalışması gereken bir ortamda aynı kod
+  Lambda'ya taşınıp EventBridge ile zamanlanır ve IAM rolüyle yetkilendirilir.
+- Sadece "eşik aşılınca e-posta" isteniyorsa CloudWatch Alarm + SNS kodsuz bir çözümdür. Python
+  burada yedek alma ve tekrar önleme gibi ek mantık gerektiği için tercih edildi.
+- Bellek (RAM) metriği EC2'de varsayılan olarak yoktur; CloudWatch Agent gerektirir.
