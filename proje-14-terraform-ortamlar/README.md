@@ -96,6 +96,12 @@ Rol yalnızca bu reponun pull request'leri, `main` dalı ve `dev` environment'ı
 üstlenebilirdi; OIDC kurulumlarında en sık görülen güvenlik hatası budur. Repo adı da bu koşulun
 parçası olduğu için ad değişirse rol de güncellenmelidir.
 
+GitHub artık `sub` alanına org ve repo adının yanında değişmeyen sayısal ID'lerini de yazıyor
+(`repo:<org>@<org-id>/<repo>@<repo-id>:...`). İlk denemede yalnızca ad içeren koşul eşleşmedi ve
+AWS `Not authorized to perform sts:AssumeRoleWithWebIdentity` döndü; jetonun gerçek `sub` değeri
+CloudTrail'deki reddedilen istekten okunup koşula eklendi. ID'li biçim daha güvenli: silinen bir
+repo adı başka biri tarafından alınsa bile ID'ler farklı olacağı için rol üstlenilemez.
+
 ### Rolün yetkileri
 Rol EC2 tarafında geniş yetkiye sahip (`AmazonEC2FullAccess`), ancak state bucket'ında yalnızca
 `proje-14/` altını okuyup yazabilir; Proje 13'ün state'ine erişemez. Gerçek bir ortamda EC2

@@ -30,6 +30,30 @@ variable "github_repo" {
   default     = "SenaOz-DevOps-Lab/aws-devops-python-terraform"
 }
 
+# GitHub, jetondaki "sub" alanına org ve repo adının yanına değişmeyen sayısal ID'lerini de ekliyor:
+#   repo:SenaOz-DevOps-Lab@321100255/aws-devops-python-terraform@1486736886:ref:refs/heads/main
+# Ad değişse ya da silinen bir repo adı başkası tarafından alınsa bile ID'ler aynı kalmaz;
+# bu sayede rol yalnızca BU repoya güvenir. (Gerçek değer CloudTrail'deki reddedilen
+# AssumeRoleWithWebIdentity kaydından okundu.)
+variable "github_org_id" {
+  type    = string
+  default = "321100255"
+}
+
+variable "github_repo_id" {
+  type    = string
+  default = "1486736886"
+}
+
+locals {
+  org_ad  = split("/", var.github_repo)[0]
+  repo_ad = split("/", var.github_repo)[1]
+  sub_on_ek = [
+    "repo:${local.org_ad}@${var.github_org_id}/${local.repo_ad}@${var.github_repo_id}", # yeni biçim (ID'li)
+    "repo:${var.github_repo}",                                                          # eski biçim
+  ]
+}
+
 variable "state_bucket" {
   type    = string
   default = "sena-lab-tfstate-20261207"
@@ -59,11 +83,14 @@ resource "aws_iam_role" "github_actions" {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
         }
         StringLike = {
-          "token.actions.githubusercontent.com:sub" = [
-            "repo:${var.github_repo}:pull_request",        # PR'daki plan
-            "repo:${var.github_repo}:ref:refs/heads/main", # main'e push sonrası plan
-            "repo:${var.github_repo}:environment:dev",     # onaylı apply/destroy
-          ]
+          # PR'daki plan, main'e push sonrası plan, onaylı apply/destroy — her iki biçim için
+          "token.actions.githubusercontent.com:sub" = flatten([
+            for on_ek in local.sub_on_ek : [
+              "${on_ek}:pull_request",
+              "${on_ek}:ref:refs/heads/main",
+              "${on_ek}:environment:dev",
+            ]
+          ])
         }
       }
     }]
