@@ -99,7 +99,8 @@ jobs:
       - run: terraform init -backend-config=envs/dev.s3.tfbackend
       - run: terraform apply -auto-approve -var-file=envs/dev.tfvars
       - name: Site adresi
-        run: echo "### Site: $(terraform output -raw site_adresi)" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "### Site: $(terraform output -raw site_adresi)" >> "$GITHUB_STEP_SUMMARY"
 
   destroy:
     if: github.event_name == 'workflow_dispatch' && inputs.islem == 'destroy'
