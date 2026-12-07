@@ -43,7 +43,7 @@ python kimim.py
 
 Ortak argümanlar her scriptte vardır: `--region` (varsayılan `us-east-1`), `--profile`, `-v`.
 
-## Uygulama planı (≈ 1 saat)
+## Uygulama planı
 
 > `ARN`, `HESAP`, `i-...`, `snap-...`, e-posta gibi yerleri kendi değerlerinle değiştir.
 
@@ -63,7 +63,7 @@ aws sns subscribe --topic-arn ARN --protocol email --notification-endpoint EPOST
 ```
 Gelen maildeki **Confirm subscription** linkine tıkla (spam klasörüne de bak). Onaylanmazsa mail gelmez.
 
-**15-25 dk — ec2_control.py**
+**ec2_control.py**
 ```powershell
 python ec2_control.py --action list --env dev
 python ec2_control.py --action stop --env dev --dry-run
@@ -73,7 +73,7 @@ python ec2_control.py --action start --env dev         # yük testi sayacı bura
 python ec2_control.py --action list --env prod         # bilerek boz: boş, hata yok — neden?
 ```
 
-**25-35 dk — s3_tools.py + snapshots.py**
+**s3_tools.py + snapshots.py**
 ```powershell
 python s3_tools.py olustur sena-otomasyon-20261207
 python s3_tools.py yukle   sena-otomasyon-20261207 README.md --anahtar raporlar/README.md
@@ -85,7 +85,7 @@ python snapshots.py listele
 python snapshots.py temizle --gun 0                    # sadece listeler, SİLMEZ
 ```
 
-**35-55 dk — cpu_watcher.py** (sunucu `start`'tan ~12 dk sonra yük başlar)
+**cpu_watcher.py** (sunucu `start`'tan ~12 dk sonra yük başlar)
 ```powershell
 $env:SNS_TOPIC_ARN = "ARN"
 python cpu_watcher.py --tag Role=yolo --aralik 60
@@ -93,7 +93,7 @@ python cpu_watcher.py --tag Role=yolo --aralik 60
 Beklenen sıra: `CPU %0.5 — normal` → (yük başlayınca, 5-10 dk gecikmeyle) `CPU %99 > eşik` →
 `Yedek alındı` → mail → sonraki turlarda `son 1 saatte zaten yedek var, atlanıyor`. Ctrl+C ile çık.
 
-**55-60 dk — TEMİZLİK (atlama!)**
+**TEMİZLİK (atlama!)**
 ```powershell
 python snapshots.py temizle --gun 0 --sil
 aws ec2 terminate-instances --instance-ids i-... --region us-east-1
@@ -101,7 +101,7 @@ aws s3 rb s3://sena-otomasyon-20261207 --force
 ```
 SNS konusu ücretsizdir, Proje 13-14 için kalabilir.
 
-## Bonus (+15 dk): En az yetki — `AccessDenied` görmek
+## En az yetki — `AccessDenied` görmek
 
 `sena-admin` her şeye yetkili; script hata yaparsa her şeyi bozabilir. Scriptler için sadece
 gereken izinlere sahip ayrı bir kullanıcı:
