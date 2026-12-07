@@ -1,0 +1,19 @@
+# Terraform'un indirdiği provider'lar (yüzlerce MB, makineye özel)
+.terraform/
+
+# STATE: gerçek altyapının haritası. İçinde şifreler DÜZ METİN olabilir -> ASLA Git'e girmez.
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+
+# Kaydedilmiş planlar (içinde değişken değerleri, şifreler olabilir)
+*.tfplan
+tfplan
+
+# Değişken dosyaları şifre içerebilir; örnek dosya hariç
+*.tfvars
+!ornek.tfvars
+
+crash.log
+
+# NOT: .terraform.lock.hcl Git'e GİRER (provider sürümlerini kilitler, herkes aynı sürümü kullanır)
