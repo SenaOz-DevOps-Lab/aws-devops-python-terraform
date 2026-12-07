@@ -21,3 +21,13 @@ output "private_subnet_idler" {
   description = "Private subnet ID'leri (AZ sırasıyla)"
   value       = [for s in aws_subnet.private : s.id]
 }
+
+output "site_adresi" {
+  description = "Tarayıcıda aç (sunucular hazır olunca, ~2-3 dk)"
+  value       = "http://${aws_lb.web.dns_name}"
+}
+
+output "web_sunucular" {
+  description = "AZ -> sunucu ID"
+  value       = { for az, s in aws_instance.web : az => s.id }
+}

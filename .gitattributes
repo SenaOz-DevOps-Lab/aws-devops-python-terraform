@@ -1,0 +1,6 @@
+# Linux'ta çalışan scriptler ve şablonlar Windows satır sonuyla (CRLF) bozulur:
+# "#!/bin/bash\r" diye bir program yok -> user_data sessizce çalışmaz.
+*.sh    text eol=lf
+*.tftpl text eol=lf
+*.tf    text eol=lf
+*.hcl   text eol=lf

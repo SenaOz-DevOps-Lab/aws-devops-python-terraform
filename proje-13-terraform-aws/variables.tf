@@ -37,3 +37,9 @@ variable "az_sayisi" {
     error_message = "az_sayisi 2 ya da 3 olmalı (ALB ve RDS en az 2 AZ ister)."
   }
 }
+
+variable "instance_type" {
+  type        = string
+  description = "Web sunucularının boyutu"
+  default     = "t3.micro"
+}
