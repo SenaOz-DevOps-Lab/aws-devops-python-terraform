@@ -1,0 +1,11 @@
+# Python sanal ortamı: yüzlerce MB ve makineye özel
+.venv/
+__pycache__/
+*.pyc
+# Testte indirilen dosyalar / loglar
+indirilen*
+*.log
+# AWS anahtarları ASLA repoya girmez
+.aws/
+*.pem
+.env

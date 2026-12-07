@@ -1,0 +1,2 @@
+# Linux'ta çalışan scriptler Windows satır sonuyla (CRLF) bozulur
+*.sh text eol=lf
